@@ -102,6 +102,7 @@ class Fuqaro:
     jshshir: str
     tugilgan_sana: str
     ism_familiya: str = "Noma'lum"
+    telefon: str = ""
 
 # OYNALAR — XPATH'LAR
 DIALOG_GENERIK = ("//div[@role='dialog'] | //div[contains(@class,'swal2-container')] | "
@@ -168,6 +169,11 @@ def fuqarolarni_yukla(path: str):
     ism_col = next((c for c in df.columns if any(
         k in str(c).upper() for k in
         ['F.I.O', 'FIO', 'ФИО', 'Ф.И.О', 'ISM', 'Ф.И.Ш'])), None)
+        
+    tel_col = next((c for c in df.columns if any(
+        k in str(c).upper() for k in
+        ['TEL', 'TELEFON', 'PHONE', 'ТЕЛ', 'ТЕЛЕФОН', 'CONTACT', 'RAQAM', 'NUMBER'])), None)
+        
     result = []
     for _, row in df.iterrows():
         fio = (str(row[ism_col]).strip()
@@ -178,17 +184,33 @@ def fuqarolarni_yukla(path: str):
              if len(str(v).strip().replace('.0', '').replace(' ', '')) == 14
              and str(v).strip().replace('.0', '').replace(' ', '').isdigit()),
             None)
+            
+        tel = ""
+        if tel_col and pd.notna(row.get(tel_col)):
+            raw_tel = str(row[tel_col]).strip()
+            # Clean non-digits
+            cleaned_tel = "".join(filter(str.isdigit, raw_tel))
+            if cleaned_tel:
+                if len(cleaned_tel) == 9:
+                    tel = "+998" + cleaned_tel
+                elif len(cleaned_tel) == 12 and cleaned_tel.startswith("998"):
+                    tel = "+" + cleaned_tel
+                else:
+                    tel = cleaned_tel
+                    if not tel.startswith("+"):
+                        tel = "+" + tel
+                        
         if jshshir:
             sana = jshshir_sana(jshshir)
             if sana:
                 result.append(Fuqaro(jshshir=jshshir, tugilgan_sana=sana,
-                                     ism_familiya=fio))
+                                     ism_familiya=fio, telefon=tel))
         else:
             # check if there's an invalid row with JSHSHIR length mismatch or missing
             # we still add a skeleton Fuqaro with invalid JSHSHIR so validation flags it!
             raw_vals = [str(val).strip() for val in row.values if pd.notna(val)]
             possible_jsh = next((val for val in raw_vals if val.isdigit() and len(val) >= 10), "XATO_JSHSHIR")
-            result.append(Fuqaro(jshshir=possible_jsh, tugilgan_sana="", ism_familiya=fio))
+            result.append(Fuqaro(jshshir=possible_jsh, tugilgan_sana="", ism_familiya=fio, telefon=tel))
             
     return result
 
@@ -626,6 +648,51 @@ class AutomationEngine(threading.Thread):
             self.log_yoz_local(fuqaro, natija, "Xavfsizlik vaqti tugadi yoki o'tkazib yuborildi")
             self.app.gui_log("⏭️ Keyingi fuqaroga o'tkazib yuborildi.", "warning")
 
+    # HOLAT 1.5: AUTO-SAVE
+    def holat_avto_saqlash_va_davom(self, fuqaro: Fuqaro, natija: Natija, sarlavha: str) -> bool:
+        self.app.gui_log(f"👤 {sarlavha}: {fuqaro.ism_familiya} (Avto-saqlash faol)", "success")
+        self.app.update_active_citizen_status("Avtomatik to'ldirilmoqda...")
+        overlay_yangila(self.driver, self.app)
+        
+        # 1. Fill phone number if we have it and the field is visible
+        if fuqaro.telefon:
+            phone_xpath = (
+                MAIN_DIALOG + "//input[contains(@placeholder,'+998')] | "
+                + "//*[contains(text(),'телефон рақами')]/following::input[1] | "
+                + "//input[@type='tel']"
+            )
+            try:
+                phone_inputs = self.korinadigan_elementlar(phone_xpath)
+                if phone_inputs:
+                    self.app.gui_log(f"📞 Telefon raqami kiritilmoqda: {fuqaro.telefon}", "info")
+                    self.kiritish(phone_inputs[0], fuqaro.telefon)
+            except Exception as e:
+                self.app.gui_log(f"⚠️ Telefon kiritishda xato: {e}", "warning")
+                
+        # 2. Kechikish (Delay) - wait as configured before clicking save
+        delay = self.app.auto_save_delay_var.get()
+        self.app.gui_log(f"⏱️ {delay} soniya kutilmoqda...", "info")
+        self.nafas(delay)
+        
+        # 3. Find and click "Saqlash" button
+        save_xpath = (
+            MAIN_DIALOG + "//button[contains(.,'Сақлаш') or contains(.,'Saqlash') or contains(.,'Сохранить') or contains(.,'Save')]"
+        )
+        if self.xpath_bos(save_xpath, WAIT_SEC):
+            self.app.gui_log("💾 'Saqlash' tugmasi bosildi. Oyna yopilishi kutilmoqda...", "info")
+            yopildi = self.kut(lambda: not self.dialog_bormi(), max_sec=3.5)
+            if yopildi:
+                self.log_yoz_local(fuqaro, natija, "Avtomatik saqlandi")
+                return True
+            else:
+                self.app.gui_log("⚠️ Oyna yopilmadi. Avto-saqlash to'xtatildi, qo'lda saqlashingiz kutilmoqda...", "warning")
+        else:
+            self.app.gui_log("⚠️ 'Saqlash' tugmasi topilmadi. Avto-saqlash to'xtatildi, qo'lda saqlashingiz kutilmoqda...", "warning")
+            
+        # Fallback to manual wait
+        self.holat_kut_va_davom(fuqaro, natija, sarlavha)
+        return False
+
     # HOLAT 2: SKIP
     def holat_skip(self, fuqaro: Fuqaro, natija: Natija, sabab: str, urinish=None):
         self.app.gui_log(f"⏭  {sabab} → dialog yopilib keyingisiga o'tilmoqda...", "warning")
@@ -735,11 +802,17 @@ class AutomationEngine(threading.Thread):
                 if natija in KUT_HOLATLAR:
                     sarlavha = "Ma'lumot topildi" if natija == Natija.YANGI_FUQARO else "Boshqa MFY (Davom etish)"
                     
-                    # Update row to warning/manual state
-                    row_lbl = "🟡 Forma (Saqlash kutilmoqda)" if natija == Natija.YANGI_FUQARO else "🟡 Boshqa MFY (Davom etish)"
-                    self.app.update_tree_row(i - 1, row_lbl, "skipped")
-                    
-                    self.holat_kut_va_davom(fuqaro, natija, sarlavha)
+                    if self.app.auto_save_var.get():
+                        row_lbl = "🔄 Avto-saqlanmoqda..."
+                        self.app.update_tree_row(i - 1, row_lbl, "active")
+                        
+                        avto_ok = self.holat_avto_saqlash_va_davom(fuqaro, natija, sarlavha)
+                        if avto_ok:
+                            pass
+                    else:
+                        row_lbl = "🟡 Forma (Saqlash kutilmoqda)" if natija == Natija.YANGI_FUQARO else "🟡 Boshqa MFY (Davom etish)"
+                        self.app.update_tree_row(i - 1, row_lbl, "skipped")
+                        self.holat_kut_va_davom(fuqaro, natija, sarlavha)
                     
                     if natija == Natija.YANGI_FUQARO:
                         self.app.update_tree_row(i - 1, "✅ Muvaffaqiyatli saqlandi", "success")
@@ -843,6 +916,8 @@ class SysOneGUI:
         self.url_var = tk.StringVar(value=PLATFORMA_URL)
         self.tezlik_var = tk.IntVar(value=97)
         self.status_var = tk.StringVar(value="Tayyor 🟢")
+        self.auto_save_var = tk.BooleanVar(value=True)
+        self.auto_save_delay_var = tk.DoubleVar(value=1.5)
         
         # Stats variables
         self.total_var = tk.IntVar(value=0)
@@ -986,6 +1061,22 @@ class SysOneGUI:
         self.speed_slider = tk.Scale(speed_frame, from_=TEZLIK_MIN, to=TEZLIK_MAX, variable=self.tezlik_var, orient="horizontal", bg="#1e293b", fg="#f1f5f9", 
                                      troughcolor="#0f172a", activebackground="#10b981", highlightthickness=0, bd=0, showvalue=False, command=self.on_speed_change)
         self.speed_slider.pack(side="left", fill="x", expand=True)
+        
+        # Auto-Save configuration (Row 3)
+        autosave_frame = tk.Frame(cfg_inner, bg="#1e293b")
+        autosave_frame.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        
+        self.autosave_chk = tk.Checkbutton(autosave_frame, text="Avtomatik saqlash (Auto-Save)", variable=self.auto_save_var,
+                                           bg="#1e293b", fg="#f1f5f9", selectcolor="#0f172a", activebackground="#1e293b", activeforeground="#f1f5f9",
+                                           font=("Segoe UI", 9, "bold"), bd=0, highlightthickness=0)
+        self.autosave_chk.pack(side="left", padx=(0, 10))
+        
+        self.delay_label = tk.Label(autosave_frame, text="Kechikish (soniya):", bg="#1e293b", fg="#f1f5f9", font=("Segoe UI", 9))
+        self.delay_label.pack(side="left", padx=(10, 5))
+        
+        self.delay_slider = tk.Scale(autosave_frame, from_=0.5, to=5.0, resolution=0.5, variable=self.auto_save_delay_var, orient="horizontal", bg="#1e293b", fg="#f1f5f9",
+                                     troughcolor="#0f172a", activebackground="#10b981", highlightthickness=0, bd=0, showvalue=True, length=120)
+        self.delay_slider.pack(side="left", padx=(5, 0))
         
         cfg_inner.columnconfigure(1, weight=1)
         

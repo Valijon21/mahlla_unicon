@@ -16,12 +16,14 @@ Batafsil ma'lumot va tushunish oson bo'lgan qo'llanma uchun ushbu hujjatni o'qin
 ## Key Features 🌟
 
 - **Excel Sheet Parsing**: Parses citizen lists from any `.xlsx`/`.csv` files mapping their JSHSHIR (PINFL) and names.
+- **Auto-Fill & Clean**: Dynamically extracts phone numbers from the Excel list (matching columns like `TEL`, `TELEFON`, `PHONE`, etc.), cleans formatting, and pre-fills it inside the citizen profile form.
+- **Auto-Save & Delays**: Configures a slider (0.5 to 5.0 seconds) to set a custom wait delay, after which the utility automatically clicks the "Saqlash" (Save) button to commit citizen registry profiles without manual intervention. Toggleable via checkboxes directly on the interface.
 - **Auto-validation**: Identifies formatting errors, duplicates, and checks citizen age/birthdate based on JSHSHIR algorithm.
 - **Workflow Automation**:
   - Automatically launches Google Chrome & navigates to the portal.
   - Searches JSHSHIR and determines citizen registration status.
   - Automatically handles *Already Registered* or *Not in this region* cases.
-  - Opens and prepares signup profiles if the citizen is unregistered, letting the social worker verify and save easily.
+  - Opens, pre-fills, and automatically saves citizen profiles when unregistered (if Auto-Save is checked).
 - **Detailed Reporting**: Generates both `.xlsx` and `.csv` reports containing execution logs, timestamps, and classifications.
 - **Data Privacy**: Operations are done fully locally on your device; no citizen records are exported to third-party servers.
 
