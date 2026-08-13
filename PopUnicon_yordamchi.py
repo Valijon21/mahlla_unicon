@@ -654,8 +654,9 @@ class AutomationEngine(threading.Thread):
         self.app.update_active_citizen_status("Avtomatik to'ldirilmoqda...")
         overlay_yangila(self.driver, self.app)
         
-        # 1. Fill phone number if we have it and the field is visible
-        if fuqaro.telefon:
+        # 1. Fill phone number (fallback to GUI default if Excel does not have it)
+        phone_val = fuqaro.telefon if fuqaro.telefon else self.app.default_tel_var.get()
+        if phone_val:
             phone_xpath = (
                 MAIN_DIALOG + "//input[contains(@placeholder,'+998')] | "
                 + "//*[contains(text(),'телефон рақами')]/following::input[1] | "
@@ -664,17 +665,23 @@ class AutomationEngine(threading.Thread):
             try:
                 phone_inputs = self.korinadigan_elementlar(phone_xpath)
                 if phone_inputs:
-                    self.app.gui_log(f"📞 Telefon raqami kiritilmoqda: {fuqaro.telefon}", "info")
-                    self.kiritish(phone_inputs[0], fuqaro.telefon)
+                    self.app.gui_log(f"📞 Telefon raqami kiritilmoqda: {phone_val}", "info")
+                    self.kiritish(phone_inputs[0], phone_val)
+                    self.nafas(0.3)
             except Exception as e:
                 self.app.gui_log(f"⚠️ Telefon kiritishda xato: {e}", "warning")
                 
-        # 2. Kechikish (Delay) - wait as configured before clicking save
+        # 2. Select required dropdown fields (Xonadon, Oila, Oila a'zo turi)
+        self.ant_select_option("Хонаdon", "Xonadon", 0)
+        self.ant_select_option("Оила", "Oila", 0)
+        self.ant_select_option("аъзо", "a'zo", 0)
+        
+        # 3. Kechikish (Delay) - wait as configured before clicking save
         delay = self.app.auto_save_delay_var.get()
         self.app.gui_log(f"⏱️ {delay} soniya kutilmoqda...", "info")
         self.nafas(delay)
         
-        # 3. Find and click "Saqlash" button
+        # 4. Find and click "Saqlash" button
         save_xpath = (
             MAIN_DIALOG + "//button[contains(.,'Сақлаш') or contains(.,'Saqlash') or contains(.,'Сохранить') or contains(.,'Save')]"
         )
@@ -692,6 +699,66 @@ class AutomationEngine(threading.Thread):
         # Fallback to manual wait
         self.holat_kut_va_davom(fuqaro, natija, sarlavha)
         return False
+
+    def ant_select_option(self, label_cyr: str, label_lat: str, index: int = 0) -> bool:
+        try:
+            # Locate the select element using its adjacent labels (Latin or Cyrillic)
+            select_xpath = (
+                f"//*[contains(text(),'{label_cyr}') or contains(text(),'{label_lat}')]/following::div[contains(@class,'ant-select')][1] | "
+                f"//label[contains(.,'{label_cyr}') or contains(.,'{label_lat}')]/following::div[contains(@class,'ant-select')][1] | "
+                f"//*[contains(text(),'{label_cyr}') or contains(text(),'{label_lat}')]/following::span[contains(@class,'ant-select')][1]"
+            )
+            selects = self.korinadigan_elementlar(select_xpath)
+            if not selects:
+                return False
+                
+            select_element = selects[0]
+            
+            # Click select to expand option panel
+            self.app.gui_log(f"🔘 '{label_lat}/{label_cyr}' dropdown ochilmoqda...", "info")
+            self.driver.execute_script("arguments[0].click();", select_element)
+            self.nafas(0.5)
+            
+            # Locate active options list in overlay
+            option_xpath = (
+                "//div[contains(@class,'ant-select-item-option-content')] | "
+                "//div[contains(@class,'ant-select-item-option')] | "
+                "//li[contains(@class,'ant-select-dropdown-menu-item')] | "
+                "//*[contains(@class,'ant-select-tree-treenode')] | "
+                "//div[@role='option']"
+            )
+            options = self.korinadigan_elementlar(option_xpath)
+            if not options:
+                # try clicking nested input
+                try:
+                    input_el = select_element.find_element(By.XPATH, ".//input")
+                    self.driver.execute_script("arguments[0].click();", input_el)
+                    self.nafas(0.5)
+                    options = self.korinadigan_elementlar(option_xpath)
+                except Exception:
+                    pass
+            
+            if options:
+                valid_options = [o for o in options if o.is_displayed()]
+                if not valid_options:
+                    valid_options = options
+                    
+                target = valid_options[min(index, len(valid_options) - 1)]
+                self.app.gui_log(f"👉 '{label_lat}/{label_cyr}' -> '{target.text}' tanlandi", "info")
+                self.driver.execute_script("arguments[0].click();", target)
+                self.nafas(0.5)
+                return True
+            else:
+                self.app.gui_log(f"⚠️ '{label_lat}/{label_cyr}' uchun variantlar topilmadi", "warning")
+                self.driver.execute_script("document.body.click();")
+                return False
+        except Exception as e:
+            self.app.gui_log(f"⚠️ '{label_lat}/{label_cyr}' dropdown to'ldirishda xato: {e}", "warning")
+            try:
+                self.driver.execute_script("document.body.click();")
+            except Exception:
+                pass
+            return False
 
     # HOLAT 2: SKIP
     def holat_skip(self, fuqaro: Fuqaro, natija: Natija, sabab: str, urinish=None):
@@ -918,6 +985,7 @@ class SysOneGUI:
         self.status_var = tk.StringVar(value="Tayyor 🟢")
         self.auto_save_var = tk.BooleanVar(value=True)
         self.auto_save_delay_var = tk.DoubleVar(value=1.5)
+        self.default_tel_var = tk.StringVar(value="+998990000000")
         
         # Stats variables
         self.total_var = tk.IntVar(value=0)
@@ -1077,6 +1145,14 @@ class SysOneGUI:
         self.delay_slider = tk.Scale(autosave_frame, from_=0.5, to=5.0, resolution=0.5, variable=self.auto_save_delay_var, orient="horizontal", bg="#1e293b", fg="#f1f5f9",
                                      troughcolor="#0f172a", activebackground="#10b981", highlightthickness=0, bd=0, showvalue=True, length=120)
         self.delay_slider.pack(side="left", padx=(5, 0))
+        
+        # Default fallback phone row (Row 4)
+        defphone_frame = tk.Frame(cfg_inner, bg="#1e293b")
+        defphone_frame.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        
+        tk.Label(defphone_frame, text="Standart tel (agar Excelda yo'q bo'lsa):", bg="#1e293b", fg="#f1f5f9", font=("Segoe UI", 9)).pack(side="left", padx=(0, 5))
+        self.defphone_entry = tk.Entry(defphone_frame, textvariable=self.default_tel_var, bg="#0f172a", fg="#f1f5f9", bd=0, relief="flat", insertbackground="white", font=("Segoe UI", 9), width=15)
+        self.defphone_entry.pack(side="left", padx=5, ipady=3)
         
         cfg_inner.columnconfigure(1, weight=1)
         
