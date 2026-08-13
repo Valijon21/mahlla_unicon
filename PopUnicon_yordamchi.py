@@ -672,7 +672,7 @@ class AutomationEngine(threading.Thread):
                 self.app.gui_log(f"⚠️ Telefon kiritishda xato: {e}", "warning")
                 
         # 2. Select required dropdown fields (Xonadon, Oila, Oila a'zo turi)
-        self.ant_select_option("Хонаdon", "Xonadon", 0)
+        self.ant_select_option("Хонадон", "Xonadon", 0)
         self.ant_select_option("Оила", "Oila", 0)
         self.ant_select_option("аъзо", "a'zo", 0)
         
@@ -704,9 +704,10 @@ class AutomationEngine(threading.Thread):
         try:
             # Locate the select element using its adjacent labels (Latin or Cyrillic)
             select_xpath = (
+                f"//*[contains(text(),'{label_cyr}') or contains(text(),'{label_lat}')]/following::div[contains(@class,'ant-select-selector')][1] | "
+                f"//*[contains(text(),'{label_cyr}') or contains(text(),'{label_lat}')]/following::span[contains(@class,'ant-select-selector')][1] | "
                 f"//*[contains(text(),'{label_cyr}') or contains(text(),'{label_lat}')]/following::div[contains(@class,'ant-select')][1] | "
-                f"//label[contains(.,'{label_cyr}') or contains(.,'{label_lat}')]/following::div[contains(@class,'ant-select')][1] | "
-                f"//*[contains(text(),'{label_cyr}') or contains(text(),'{label_lat}')]/following::span[contains(@class,'ant-select')][1]"
+                f"//label[contains(.,'{label_cyr}') or contains(.,'{label_lat}')]/following::div[contains(@class,'ant-select-selector')][1]"
             )
             selects = self.korinadigan_elementlar(select_xpath)
             if not selects:
@@ -714,29 +715,46 @@ class AutomationEngine(threading.Thread):
                 
             select_element = selects[0]
             
-            # Click select to expand option panel
+            # Click select selector specifically to expand option panel
+            clickable_el = select_element
+            try:
+                selector = select_element.find_element(By.XPATH, ".//div[contains(@class,'ant-select-selector')]")
+                if selector:
+                    clickable_el = selector
+            except Exception:
+                pass
+                
             self.app.gui_log(f"🔘 '{label_lat}/{label_cyr}' dropdown ochilmoqda...", "info")
-            self.driver.execute_script("arguments[0].click();", select_element)
-            self.nafas(0.5)
+            self.elementni_bos(clickable_el)
+            self.nafas(0.6) # Wait for overlay rendering in DOM
             
-            # Locate active options list in overlay
-            option_xpath = (
-                "//div[contains(@class,'ant-select-item-option-content')] | "
-                "//div[contains(@class,'ant-select-item-option')] | "
-                "//li[contains(@class,'ant-select-dropdown-menu-item')] | "
-                "//*[contains(@class,'ant-select-tree-treenode')] | "
-                "//div[@role='option']"
+            # Locate active options list in active visible overlay to avoid old overlays
+            active_overlay_xpath = (
+                "//div[contains(@class,'ant-select-dropdown') and not(contains(@class,'hidden')) and not(contains(@class,'ant-select-dropdown-hidden')) and not(contains(@style,'display: none'))]"
             )
-            options = self.korinadigan_elementlar(option_xpath)
-            if not options:
-                # try clicking nested input
-                try:
-                    input_el = select_element.find_element(By.XPATH, ".//input")
-                    self.driver.execute_script("arguments[0].click();", input_el)
-                    self.nafas(0.5)
-                    options = self.korinadigan_elementlar(option_xpath)
-                except Exception:
-                    pass
+            option_xpath = (
+                active_overlay_xpath + "//*[contains(@class,'ant-select-item-option-content') or contains(@class,'ant-select-item-option') or contains(@class,'ant-select-tree-treenode')]"
+                + " | " + active_overlay_xpath + "//div[@role='option']"
+                + " | " + active_overlay_xpath + "//li[contains(@class,'ant-select-dropdown-menu-item')]"
+                + " | //div[contains(@class,'ant-select-item-option-content')]"
+            )
+            
+            # Dynamic wait until options are visible (max 2.0s)
+            options = []
+            sarf = 0.0
+            while sarf < 2.0:
+                options = self.korinadigan_elementlar(option_xpath)
+                if options:
+                    break
+                # Try focusing input in case dropdown requires typing activation
+                if sarf > 0.8:
+                    try:
+                        input_el = select_element.find_element(By.XPATH, ".//input")
+                        self.elementni_bos(input_el)
+                    except Exception:
+                        pass
+                self.nafas(0.15)
+                sarf += 0.15
             
             if options:
                 valid_options = [o for o in options if o.is_displayed()]
@@ -744,9 +762,10 @@ class AutomationEngine(threading.Thread):
                     valid_options = options
                     
                 target = valid_options[min(index, len(valid_options) - 1)]
-                self.app.gui_log(f"👉 '{label_lat}/{label_cyr}' -> '{target.text}' tanlandi", "info")
-                self.driver.execute_script("arguments[0].click();", target)
-                self.nafas(0.5)
+                val_text = target.text.strip()
+                self.app.gui_log(f"👉 '{label_lat}/{label_cyr}' -> '{val_text}' tanlandi", "info")
+                self.elementni_bos(target)
+                self.nafas(0.6)
                 return True
             else:
                 self.app.gui_log(f"⚠️ '{label_lat}/{label_cyr}' uchun variantlar topilmadi", "warning")
